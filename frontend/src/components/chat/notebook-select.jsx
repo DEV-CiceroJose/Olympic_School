@@ -22,6 +22,9 @@ export function NotebookSelect() {
         <p className="px-2.5 py-1.5 text-xs uppercase tracking-wide text-muted-foreground/70">
           Notebooks
         </p>
+        <p className="px-2.5 pb-2 text-xs text-muted-foreground">
+          Os notebooks são links externos. Seus conteúdos não são enviados ao assistente.
+        </p>
         <ul className="max-h-72 overflow-y-auto">
           {notebooks.map((notebook) => (
             <li key={notebook.id}>

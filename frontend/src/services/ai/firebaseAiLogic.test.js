@@ -63,6 +63,30 @@ describe("Firebase AI Logic App Check", () => {
       getGenerativeModel.mockReset();
     }
   });
+  it("inclui o histórico recente e descarta mensagens com erro", async () => {
+    const generateContentStream = vi.fn(async () => ({
+      stream: [{ text: () => "Resposta" }],
+    }));
+    getAI.mockReturnValue({});
+    getGenerativeModel.mockReturnValue({ generateContentStream });
+    appCheckState.instance = {};
+    try {
+      await streamOlympicSchoolResponse("Continue", "assistant", [], undefined, undefined, [
+        { role: "user", content: "Explique mitose", status: "completed" },
+        { role: "assistant", content: "É uma divisão celular.", status: "completed" },
+        { role: "assistant", content: "Falha anterior", status: "error" },
+      ]).next();
+      const request = generateContentStream.mock.calls[0][0];
+      expect(request.contents.map((item) => item.role)).toEqual(["user", "model", "user"]);
+      expect(request.contents[0].parts[0].text).toBe("Explique mitose");
+      expect(request.contents[1].parts[0].text).toBe("É uma divisão celular.");
+      expect(request.contents[2].parts[0].text).toContain("Continue");
+    } finally {
+      appCheckState.instance = null;
+      getAI.mockReset();
+      getGenerativeModel.mockReset();
+    }
+  });
 });
 
 describe("Firebase AI Logic prompt policy", () => {
@@ -89,6 +113,12 @@ describe("Firebase AI Logic prompt policy", () => {
   });
   it("limita o tamanho do contexto enviado", () => {
     expect(() => buildPrompt("a".repeat(12_001))).toThrow("MESSAGE_TOO_LONG");
+  });
+  it("envia Markdown como texto simples aceito pela IA", () => {
+    const parts = buildContentParts("Analise", "assistant", [
+      { type: "text/markdown", data: "dGVzdGU=" },
+    ]);
+    expect(parts[1].inlineData.mimeType).toBe("text/plain");
   });
   it("inclui um anexo válido no pedido multimodal", () => {
     const parts = buildContentParts("Analise o material", "assistant", [

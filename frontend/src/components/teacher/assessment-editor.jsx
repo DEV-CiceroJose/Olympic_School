@@ -35,8 +35,11 @@ const AREAS = [
   "Noções de farmacologia",
 ];
 
-export function AssessmentEditor({ userId, busy, onPublish, importRef }) {
-  const [draft, setDraft] = useState(createAssessmentDraft);
+export function AssessmentEditor({ userId, busy, onPublish, importRef, revision, onCancel }) {
+  const [draft, setDraft] = useState(() => revision?.draft ?? createAssessmentDraft());
+  const editorId = useId();
+  const headingRef = useRef(null);
+  const maxQuestions = Math.max(30, revision?.draft.questions.length ?? 0);
   const [activeIndex, setActiveIndex] = useState(0);
   const [review, setReview] = useState(null);
   const [dirty, setDirty] = useState(false);
@@ -44,6 +47,7 @@ export function AssessmentEditor({ userId, busy, onPublish, importRef }) {
   const reviewRef = useRef(null);
   const storageKey = `olympic-school:assessment-draft:${userId}`;
   const question = draft.questions[activeIndex];
+  const questionRef = useRef(null);
   const missingImages = draft.questions.filter(
     (item) => item.notes.includes("[IMAGEM_PENDENTE]") && !item.imageUrl,
   ).length;
@@ -79,6 +83,10 @@ export function AssessmentEditor({ userId, busy, onPublish, importRef }) {
   }));
 
   useEffect(() => {
+    if (revision) headingRef.current?.focus();
+  }, [revision]);
+
+  useEffect(() => {
     const warn = (event) => {
       if (!dirty) return;
       event.preventDefault();
@@ -105,7 +113,7 @@ export function AssessmentEditor({ userId, busy, onPublish, importRef }) {
     });
   }
   function addQuestion(duplicate = false) {
-    if (draft.questions.length >= 30) return;
+    if (draft.questions.length >= maxQuestions) return;
     const next = duplicate
       ? { ...question, id: createEditorQuestion().id, options: [...question.options] }
       : createEditorQuestion();
@@ -148,7 +156,7 @@ export function AssessmentEditor({ userId, busy, onPublish, importRef }) {
     }
   }
   function validate() {
-    const result = buildEditorAssessment(draft);
+    const result = buildEditorAssessment(draft, revision?.draft.questions.length);
     setReview(result);
     window.setTimeout(
       () => reviewRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }),
@@ -184,47 +192,58 @@ export function AssessmentEditor({ userId, busy, onPublish, importRef }) {
   }
 
   return (
-    <fieldset
-      id="assessment-editor"
-      disabled={busy || uploading}
-      className="min-w-0 space-y-6 disabled:opacity-70"
-    >
+    <fieldset disabled={busy || uploading} className="min-w-0 space-y-6 disabled:opacity-70">
       <Card className="bg-card/70">
         <CardHeader>
-          <CardTitle>Criar avaliação</CardTitle>
+          <CardTitle ref={headingRef} tabIndex={revision ? -1 : undefined}>
+            {revision ? "Editar avaliação" : "Criar avaliação"}
+          </CardTitle>
           <p className="text-sm text-muted-foreground">
-            Preencha os dados, adicione as questões e revise antes de publicar ou baixar o CSV.
+            {revision
+              ? `As alterações serão salvas na versão ${draft.version}. Tentativas já iniciadas continuam na versão anterior.`
+              : "Preencha os dados, adicione as questões e revise antes de publicar ou baixar o CSV."}
           </p>
         </CardHeader>
         <CardContent className="space-y-5">
-          <div className="flex flex-wrap items-center gap-2">
-            <Button variant="outline" onClick={saveDraft}>
-              <Save /> Salvar rascunho
-            </Button>
-            <Button variant="ghost" onClick={restoreDraft}>
-              Recuperar rascunho
-            </Button>
+          {revision ? (
             <Button
-              variant="ghost"
+              variant="outline"
               onClick={() => {
-                if (
-                  dirty &&
-                  !window.confirm("Descartar as alterações atuais e criar outra avaliação?")
-                )
-                  return;
-                setDraft(createAssessmentDraft());
-                setActiveIndex(0);
-                setReview(null);
-                setDirty(false);
+                if (!dirty || window.confirm("Descartar as alterações desta edição?")) onCancel();
               }}
             >
-              Nova avaliação
+              Voltar às avaliações
             </Button>
-            <span className="text-xs text-muted-foreground">
-              {dirty ? "Alterações não salvas" : "Rascunho local"} · O rascunho fica apenas neste
-              navegador.
-            </span>
-          </div>
+          ) : (
+            <div className="flex flex-wrap items-center gap-2">
+              <Button variant="outline" onClick={saveDraft}>
+                <Save /> Salvar rascunho
+              </Button>
+              <Button variant="ghost" onClick={restoreDraft}>
+                Recuperar rascunho
+              </Button>
+              <Button
+                variant="ghost"
+                onClick={() => {
+                  if (
+                    dirty &&
+                    !window.confirm("Descartar as alterações atuais e criar outra avaliação?")
+                  )
+                    return;
+                  setDraft(createAssessmentDraft());
+                  setActiveIndex(0);
+                  setReview(null);
+                  setDirty(false);
+                }}
+              >
+                Nova avaliação
+              </Button>
+              <span className="text-xs text-muted-foreground">
+                {dirty ? "Alterações não salvas" : "Rascunho local"} · O rascunho fica apenas neste
+                navegador.
+              </span>
+            </div>
+          )}
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="Título da avaliação">
               <Input
@@ -237,6 +256,7 @@ export function AssessmentEditor({ userId, busy, onPublish, importRef }) {
             <Field label="Tipo">
               <Select
                 value={draft.type}
+                disabled={Boolean(revision)}
                 onChange={(event) => {
                   change({
                     ...draft,
@@ -254,10 +274,15 @@ export function AssessmentEditor({ userId, busy, onPublish, importRef }) {
             </Field>
             <Field
               label="Código único"
-              hint="Gerado automaticamente. Use um novo código para cada avaliação."
+              hint={
+                revision
+                  ? "Código gerado para esta versão."
+                  : "Gerado automaticamente. Use um novo código para cada avaliação."
+              }
             >
               <Input
                 value={draft.code}
+                readOnly={Boolean(revision)}
                 maxLength={128}
                 onChange={(event) => update("code", event.target.value)}
               />
@@ -268,6 +293,7 @@ export function AssessmentEditor({ userId, busy, onPublish, importRef }) {
                 min={1}
                 max={999}
                 value={draft.version}
+                readOnly={Boolean(revision)}
                 onChange={(event) => update("version", event.target.value)}
               />
             </Field>
@@ -289,25 +315,28 @@ export function AssessmentEditor({ userId, busy, onPublish, importRef }) {
               onChange={(event) => update("notes", event.target.value)}
             />
           </Field>
-          <label className="flex items-start gap-3 text-sm">
-            <input
-              type="checkbox"
-              checked={draft.isActive}
-              onChange={(event) => update("isActive", event.target.checked)}
-              className="mt-1"
-            />
-            <span>
-              Publicar como avaliação ativa
-              <span className="mt-1 block text-xs text-muted-foreground">
-                Ao publicar como ativa, a avaliação anterior do mesmo tipo será desativada.
+          {!revision ? (
+            <label className="flex items-start gap-3 text-sm">
+              <input
+                type="checkbox"
+                checked={draft.isActive}
+                onChange={(event) => update("isActive", event.target.checked)}
+                className="mt-1"
+              />
+              <span>
+                Publicar como avaliação ativa
+                <span className="mt-1 block text-xs text-muted-foreground">
+                  {draft.isActive
+                    ? "A publicação desativa a avaliação anterior do mesmo tipo."
+                    : "A avaliação ficará inativa. Você poderá ativá-la em Avaliações cadastradas."}
+                </span>
               </span>
-            </span>
-          </label>
+            </label>
+          ) : null}
           <p className="rounded-lg border p-3 text-sm text-muted-foreground">
-            Cada avaliação aceita até 30 questões, com cinco alternativas de A a E. Para questões
-            autorais, deixe ano e número original em branco. Diagnósticos exigem 25 questões e prazo
-            de até 90 minutos. Simulados podem ser cadastrados, mas a realização pelos alunos ainda
-            não está disponível.
+            {revision
+              ? "Gerencie a disponibilidade desta avaliação na lista de avaliações cadastradas."
+              : "Simulados aceitam até 30 questões. Diagnósticos exigem 25 questões e prazo de 90 minutos. Cada questão tem cinco alternativas de A a E."}
           </p>
         </CardContent>
       </Card>
@@ -322,7 +351,9 @@ export function AssessmentEditor({ userId, busy, onPublish, importRef }) {
       <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[240px_minmax(0,1fr)]">
         <Card className="min-w-0 bg-card/70">
           <CardHeader>
-            <CardTitle>Questões ({draft.questions.length}/30)</CardTitle>
+            <CardTitle>
+              Questões ({draft.questions.length}/{maxQuestions})
+            </CardTitle>
           </CardHeader>
           <CardContent className="space-y-3">
             <nav aria-label="Questões da avaliação" className="max-h-96 space-y-2 overflow-y-auto">
@@ -347,14 +378,14 @@ export function AssessmentEditor({ userId, busy, onPublish, importRef }) {
             <Button
               className="w-full"
               variant="outline"
-              disabled={draft.questions.length >= 30}
+              disabled={draft.questions.length >= maxQuestions}
               onClick={() => addQuestion()}
             >
               <Plus /> Adicionar questão
             </Button>
           </CardContent>
         </Card>
-        <Card id="assessment-editor-question" className="min-w-0 bg-card/70">
+        <Card ref={questionRef} className="min-w-0 bg-card/70">
           <CardHeader>
             <div className="flex flex-wrap items-center justify-between gap-3">
               <CardTitle>Questão {activeIndex + 1}</CardTitle>
@@ -379,7 +410,7 @@ export function AssessmentEditor({ userId, busy, onPublish, importRef }) {
                 </Button>
                 <Button
                   variant="ghost"
-                  disabled={draft.questions.length >= 30}
+                  disabled={draft.questions.length >= maxQuestions}
                   onClick={() => addQuestion(true)}
                 >
                   <Copy /> Duplicar
@@ -398,13 +429,13 @@ export function AssessmentEditor({ userId, busy, onPublish, importRef }) {
             <div className="grid gap-4 sm:grid-cols-2">
               <Field label="Área de Biologia">
                 <Input
-                  list="assessment-areas"
+                  list={`${editorId}-areas`}
                   maxLength={120}
                   value={question.area}
                   onChange={(event) => updateQuestion("area", event.target.value)}
                   placeholder="Selecione ou digite uma área"
                 />
-                <datalist id="assessment-areas">
+                <datalist id={`${editorId}-areas`}>
                   {AREAS.map((area) => (
                     <option key={area} value={area} />
                   ))}
@@ -525,7 +556,7 @@ export function AssessmentEditor({ userId, busy, onPublish, importRef }) {
                   <label className="flex shrink-0 items-center gap-2 pt-2 text-sm">
                     <input
                       type="radio"
-                      name={`correct-${question.id}`}
+                      name={`${editorId}-correct-${question.id}`}
                       value={index}
                       checked={question.correctOption === String(index)}
                       onChange={() => updateQuestion("correctOption", String(index))}
@@ -570,6 +601,16 @@ export function AssessmentEditor({ userId, busy, onPublish, importRef }) {
                 placeholder="https://…"
               />
             </Field>
+            {!draft.isActive ? (
+              <label className="flex items-center gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  checked={question.isActive !== false}
+                  onChange={(event) => updateQuestion("isActive", event.target.checked)}
+                />
+                Questão ativa
+              </label>
+            ) : null}
             <Field label="Observações da questão (opcional)">
               <Textarea
                 maxLength={2000}
@@ -595,7 +636,11 @@ export function AssessmentEditor({ userId, busy, onPublish, importRef }) {
             <p className="text-sm">
               {review.questions.length} questões · {review.errors.length} erros ·{" "}
               {review.warnings.length} avisos ·{" "}
-              {draft.isActive ? "Será ativada ao publicar" : "Será cadastrada como inativa"}
+              {revision
+                ? `Alterações serão salvas na versão ${draft.version}`
+                : draft.isActive
+                  ? "Será ativada ao publicar"
+                  : "Será cadastrada como inativa"}
             </p>
             {review.errors.length || review.warnings.length ? (
               <ul className="max-h-80 space-y-2 overflow-y-auto text-sm">
@@ -604,17 +649,18 @@ export function AssessmentEditor({ userId, busy, onPublish, importRef }) {
                     key={index}
                     className={index < review.errors.length ? "text-destructive" : "text-amber-700"}
                   >
-                    {item.row >= 2 && !ASSESSMENT_CSV_HEADERS.slice(0, 9).includes(item.field) ? (
+                    {item.row >= 2 &&
+                    !ASSESSMENT_CSV_HEADERS.slice(
+                      0,
+                      ASSESSMENT_CSV_HEADERS.indexOf("questao_id"),
+                    ).includes(item.field) ? (
                       <button
                         type="button"
                         className="mr-1 underline"
                         onClick={() => {
                           setActiveIndex(item.row - 2);
                           window.setTimeout(
-                            () =>
-                              document
-                                .getElementById("assessment-editor-question")
-                                ?.scrollIntoView({ behavior: "smooth" }),
+                            () => questionRef.current?.scrollIntoView({ behavior: "smooth" }),
                             0,
                           );
                         }}
@@ -635,18 +681,20 @@ export function AssessmentEditor({ userId, busy, onPublish, importRef }) {
               </p>
             )}
             <div className="flex flex-wrap gap-3">
-              <Button
-                variant="outline"
-                disabled={review.errors.length > 0}
-                onClick={() => {
-                  downloadCsv(review.csv, `${draft.code}.csv`);
-                  toast.success("CSV gerado no modelo da plataforma.");
-                }}
-              >
-                <Download /> Baixar CSV
-              </Button>
+              {!revision ? (
+                <Button
+                  variant="outline"
+                  disabled={review.errors.length > 0}
+                  onClick={() => {
+                    downloadCsv(review.csv, `${draft.code}.csv`);
+                    toast.success("CSV gerado no modelo da plataforma.");
+                  }}
+                >
+                  <Download /> Baixar CSV
+                </Button>
+              ) : null}
               <Button disabled={review.errors.length > 0} onClick={() => void publish()}>
-                {busy ? "Publicando…" : "Publicar avaliação"}
+                {revision ? "Salvar alterações" : "Publicar avaliação"}
               </Button>
             </div>
           </CardContent>

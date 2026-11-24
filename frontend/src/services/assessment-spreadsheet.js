@@ -156,7 +156,7 @@ function recordsFromCsv(text) {
   };
 }
 
-export function validateAssessmentImport(assessmentRow, questionRows) {
+export function validateAssessmentImport(assessmentRow, questionRows, originalQuestionCount) {
   const errors = [];
   const warnings = [];
   const type = assessmentRow.tipo;
@@ -185,16 +185,17 @@ export function validateAssessmentImport(assessmentRow, questionRows) {
     errors.push(
       issue("CSV", assessmentRow.__row, "versao", "A versão deve ser um inteiro entre 1 e 999."),
     );
-  if (!questionCount || questionCount < 1 || questionCount > 30)
+  const maxQuestions = Math.max(30, originalQuestionCount ?? 0);
+  if (!questionCount || questionCount < 1 || questionCount > maxQuestions)
     errors.push(
       issue(
         "CSV",
         assessmentRow.__row,
         "quantidade_questoes",
-        "Informe uma quantidade entre 1 e 30.",
+        `Informe uma quantidade entre 1 e ${maxQuestions}.`,
       ),
     );
-  if (isDiagnostic && questionCount !== 25)
+  if (isDiagnostic && questionCount !== 25 && questionCount !== originalQuestionCount)
     errors.push(
       issue(
         "CSV",
@@ -269,7 +270,8 @@ export function validateAssessmentImport(assessmentRow, questionRows) {
       row.alternativa_e,
       row.alternativa_f,
     ];
-    const options = optionValues.slice(0, 5);
+    const isRevision = originalQuestionCount !== undefined;
+    const options = isRevision ? optionValues.filter(Boolean) : optionValues.slice(0, 5);
     const answerLetter = row.gabarito.toUpperCase();
     const correctOption = answerLetter.charCodeAt(0) - 65;
 
@@ -333,7 +335,7 @@ export function validateAssessmentImport(assessmentRow, questionRows) {
           ),
         );
     }
-    optionValues.slice(0, 5).forEach((value, index) => {
+    optionValues.forEach((value, index) => {
       const field = `alternativa_${String.fromCharCode(97 + index)}`;
       if ((value ?? "").length > 500)
         errors.push(
@@ -359,7 +361,10 @@ export function validateAssessmentImport(assessmentRow, questionRows) {
       );
     if (![1, 2, 3].includes(difficulty))
       errors.push(issue("CSV", rowNumber, "dificuldade", "Use 1, 2 ou 3."));
-    if (optionValues.slice(0, 5).some((option) => !option?.trim()) || row.alternativa_f)
+    if (
+      !isRevision &&
+      (optionValues.slice(0, 5).some((option) => !option?.trim()) || row.alternativa_f)
+    )
       errors.push(
         issue(
           "CSV",
@@ -368,7 +373,19 @@ export function validateAssessmentImport(assessmentRow, questionRows) {
           "Preencha exatamente cinco alternativas, de A a E; deixe F vazia.",
         ),
       );
-    if (!/^[A-E]$/.test(answerLetter) || correctOption < 0 || !optionValues[correctOption])
+    if (
+      isRevision &&
+      (options.length < 2 || optionValues.slice(0, options.length).some((option) => !option))
+    )
+      errors.push(
+        issue(
+          "CSV",
+          rowNumber,
+          "alternativa_a",
+          "Preencha as alternativas em ordem, sem deixar campos vazios.",
+        ),
+      );
+    if (!/^[A-F]$/.test(answerLetter) || correctOption >= options.length || !options[correctOption])
       errors.push(
         issue(
           "CSV",
@@ -453,7 +470,7 @@ export function validateAssessmentImport(assessmentRow, questionRows) {
   };
 }
 
-export function parseAssessmentCsvText(text) {
+export function parseAssessmentCsvText(text, originalQuestionCount) {
   const parsed = recordsFromCsv(text);
   if (parsed.errors.length)
     return { assessment: null, questions: [], errors: parsed.errors, warnings: [] };
@@ -489,7 +506,7 @@ export function parseAssessmentCsvText(text) {
     ativa: row.questao_ativa,
     observacoes: row.observacoes_questao,
   }));
-  const result = validateAssessmentImport(assessmentRow, questionRows);
+  const result = validateAssessmentImport(assessmentRow, questionRows, originalQuestionCount);
   return {
     ...result,
     rawRecords: parsed.records,

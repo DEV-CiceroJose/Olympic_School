@@ -14,88 +14,160 @@ import {
 import { auth, db } from "@/lib/firebase";
 
 const normalize = (snapshot) => ({ id: snapshot.id, ...snapshot.data() });
-const duplicateCode = () =>
-  new Error("Este código de avaliação já existe. Use outro código para publicar uma nova versão.");
+
+const definitions = collection(db, "assessmentDefinitions");
+
+function currentAssessment(snapshot) {
+  const assessment = snapshot.data();
+  if (!assessment || assessment.supersededBy) {
+    throw new Error("Esta versão foi substituída ou não existe. Atualize a lista.");
+  }
+  return assessment;
+}
+
+async function manageAssessment(type, operation) {
+  const pointer = doc(db, "activeAssessments", type);
+  let observedId;
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await runTransaction(db, async (transaction) => {
+        observedId = (await transaction.get(pointer)).data()?.assessmentId;
+        return operation(transaction, pointer, observedId);
+      });
+    } catch (error) {
+      // Firestore may evaluate rules before reporting a concurrent pointer change.
+      if (error.code !== "permission-denied" || attempt >= 2) throw error;
+      const currentId = (await getDocFromServer(pointer)).data()?.assessmentId;
+      if (currentId === observedId) throw error;
+    }
+  }
+}
+
+async function selectAssessment(transaction, pointer, activeId, target, replacesId = target.id) {
+  // Use the existing pointer to serialize activation and reconcile older data on first use.
+  const previous = activeId
+    ? [doc(definitions, activeId)]
+    : (
+        await getDocsFromServer(
+          query(definitions, where("type", "==", pointer.id), where("isActive", "==", true)),
+        )
+      ).docs.map((item) => item.ref);
+
+  for (const reference of previous) {
+    if (reference.id !== replacesId) {
+      transaction.update(reference, { isActive: false, updatedAt: serverTimestamp() });
+    }
+  }
+  transaction.set(pointer, { assessmentId: target.id });
+}
+
+function writeAssessment(transaction, reference, assessment, questions, createdBy) {
+  const timestamps = { createdAt: serverTimestamp(), updatedAt: serverTimestamp() };
+  transaction.set(reference, {
+    ...assessment,
+    questionIds: questions.map((item) => item.id),
+    source: "csv",
+    createdBy,
+    ...timestamps,
+  });
+  for (const question of questions) {
+    const { correctOption, explanation, assessmentId: _assessmentId, ...publicQuestion } = question;
+    transaction.set(doc(reference, "questions", question.id), { ...publicQuestion, ...timestamps });
+    transaction.set(doc(reference, "answerKeys", question.id), {
+      correctOption,
+      explanation,
+      ...timestamps,
+    });
+  }
+}
+
+async function loadQuestions(reference, assessment) {
+  const [questions, keys] = await Promise.all([
+    getDocsFromServer(collection(reference, "questions")),
+    getDocsFromServer(collection(reference, "answerKeys")),
+  ]);
+  const byId = new Map(questions.docs.map((item) => [item.id, item.data()]));
+  const keysById = new Map(keys.docs.map((item) => [item.id, item.data()]));
+  const ids = assessment.questionIds;
+  if (
+    !Array.isArray(ids) ||
+    ids.length !== assessment.questionCount ||
+    new Set(ids).size !== ids.length ||
+    ids.some((id) => !byId.has(id) || !keysById.has(id))
+  ) {
+    throw new Error("Há questões ou gabaritos faltando nesta avaliação.");
+  }
+  return ids.map((id) => ({ ...byId.get(id), ...keysById.get(id), id }));
+}
 
 export const assessmentAdminRepository = {
-  async publish({ assessment, questions }) {
+  async publish({ assessment, questions }, previousId) {
     const user = auth.currentUser;
     if (!user) throw new Error("Faça login novamente.");
-    const reference = doc(db, "assessmentDefinitions", assessment.id);
-    const activeReference = doc(db, "activeAssessments", assessment.type);
-    let observedActiveId;
-    const publishTransaction = async (transaction) => {
-      if ((await transaction.get(reference)).exists()) throw duplicateCode();
-      if (assessment.isActive) {
-        // Every active publication reads and writes this document. Firestore retries
-        // the transaction if another publication changes it before the commit.
-        const active = await transaction.get(activeReference);
-        observedActiveId = active.data()?.assessmentId;
-        // On the first publication for a type, reconcile all legacy active versions.
-        const previousReferences = observedActiveId
-          ? [doc(db, "assessmentDefinitions", observedActiveId)]
-          : (
-              await getDocsFromServer(
-                query(
-                  collection(db, "assessmentDefinitions"),
-                  where("type", "==", assessment.type),
-                  where("isActive", "==", true),
-                ),
-              )
-            ).docs.map((item) => item.ref);
-        for (const previous of previousReferences) {
-          transaction.update(previous, { isActive: false, updatedAt: serverTimestamp() });
+    const reference = doc(definitions, assessment.id);
+    const previousRef = previousId ? doc(definitions, previousId) : null;
+
+    await manageAssessment(assessment.type, async (transaction, pointer, activeId) => {
+      if ((await transaction.get(reference)).exists()) {
+        throw new Error("Este código de avaliação já existe. Use outro código.");
+      }
+      const previous = previousRef ? currentAssessment(await transaction.get(previousRef)) : null;
+      if (
+        previous &&
+        (previous.type !== assessment.type || previous.version + 1 !== assessment.version)
+      ) {
+        throw new Error("A versão da avaliação mudou. Abra a edição novamente.");
+      }
+      const isActive = previous?.isActive ?? assessment.isActive;
+      if (isActive && questions.some((question) => !question.isActive)) {
+        throw new Error("Todas as questões precisam estar ativas para disponibilizar a avaliação.");
+      }
+
+      if (isActive) {
+        await selectAssessment(transaction, pointer, activeId, reference, previousId);
+      }
+      if (previousRef) {
+        transaction.update(previousRef, {
+          isActive: false,
+          supersededBy: assessment.id,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      writeAssessment(
+        transaction,
+        reference,
+        { ...assessment, isActive, ...(previousId ? { revisionOf: previousId } : {}) },
+        questions,
+        user.uid,
+      );
+    });
+  },
+  async loadForEdit(id) {
+    const reference = doc(definitions, id);
+    const assessment = currentAssessment(await getDocFromServer(reference));
+    const questions = await loadQuestions(reference, assessment);
+    return { assessment: { ...assessment, id }, questions };
+  },
+  async setActive(id, type, isActive) {
+    const reference = doc(definitions, id);
+    await manageAssessment(type, async (transaction, pointer, activeId) => {
+      const assessment = currentAssessment(await transaction.get(reference));
+      if (assessment.type !== type) throw new Error("O tipo da avaliação mudou. Atualize a lista.");
+      if (assessment.isActive === isActive) return;
+      if (isActive) {
+        const questions = await loadQuestions(reference, assessment);
+        if (questions.some((question) => !question.isActive)) {
+          throw new Error("Edite a avaliação e ative todas as questões antes de disponibilizá-la.");
         }
-        transaction.set(activeReference, { assessmentId: assessment.id });
+        await selectAssessment(transaction, pointer, activeId, reference);
+      } else if (activeId === id) {
+        transaction.delete(pointer);
       }
-
-      transaction.set(reference, {
-        ...assessment,
-        questionIds: questions.map((item) => item.id),
-        source: "csv",
-        createdBy: user.uid,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-      for (const question of questions) {
-        const {
-          correctOption,
-          explanation,
-          assessmentId: _assessmentId,
-          ...publicQuestion
-        } = question;
-        transaction.set(doc(reference, "questions", question.id), {
-          ...publicQuestion,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        transaction.set(doc(reference, "answerKeys", question.id), {
-          correctOption,
-          explanation,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      }
-    };
-
-    for (let attempt = 0; ; attempt += 1) {
-      try {
-        await runTransaction(db, publishTransaction);
-        return assessment;
-      } catch (error) {
-        // Rules may reject a stale write before Firestore reports the transaction conflict.
-        if (error.code !== "permission-denied") throw error;
-        if ((await getDocFromServer(reference)).exists()) throw duplicateCode();
-        if (!assessment.isActive || attempt >= 2) throw error;
-        const current = await getDocFromServer(activeReference);
-        if (current.data()?.assessmentId === observedActiveId) throw error;
-      }
-    }
+      transaction.update(reference, { isActive, updatedAt: serverTimestamp() });
+    });
   },
   async definitions() {
-    const snapshot = await getDocs(
-      query(collection(db, "assessmentDefinitions"), orderBy("createdAt", "desc"), limit(100)),
-    );
+    const snapshot = await getDocs(query(definitions, orderBy("createdAt", "desc")));
     return snapshot.docs.map(normalize);
   },
   async sessions() {

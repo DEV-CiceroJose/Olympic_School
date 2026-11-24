@@ -43,7 +43,7 @@ export function buildContentParts(message, mode = "assistant", attachments = [],
     if (!attachment.data) continue;
     parts.push({
       inlineData: {
-        mimeType: attachment.type,
+        mimeType: attachment.type === "text/markdown" ? "text/plain" : attachment.type,
         data: attachment.data,
       },
     });
@@ -56,11 +56,37 @@ export async function* streamOlympicSchoolResponse(
   attachments = [],
   signal,
   customFocus,
+  history = [],
 ) {
   const model = getOlympicSchoolModel(mode, customFocus);
-  const result = await model.generateContentStream(
-    buildContentParts(message, mode, attachments, customFocus),
-  );
+  const context = history
+    .filter(
+      (item) =>
+        (item.role === "user" || item.role === "assistant") &&
+        item.status === "completed" &&
+        item.content?.trim(),
+    )
+    .slice(-10)
+    .map((item) => ({
+      role: item.role === "assistant" ? "model" : "user",
+      parts: [{ text: item.content.slice(0, 4000) }],
+    }));
+  while (context[0]?.role === "model") context.shift();
+  for (let index = context.length - 1; index > 0; index -= 1) {
+    if (context[index].role === context[index - 1].role) context.splice(index - 1, 1);
+  }
+  if (context.at(-1)?.role === "user") context.pop();
+  const result = await model.generateContentStream({
+    contents: [
+      ...context,
+      {
+        role: "user",
+        parts: buildContentParts(message, mode, attachments, customFocus).map((part) =>
+          typeof part === "string" ? { text: part } : part,
+        ),
+      },
+    ],
+  });
   for await (const chunk of result.stream) {
     if (signal?.aborted) return;
     const text = chunk.text();

@@ -10,7 +10,8 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { SCHOOL_CLASSES, SESSION_STATUS_LABELS } from "@/domain/assessment";
+import { ASSESSMENT_TYPE_LABELS, SCHOOL_CLASSES, SESSION_STATUS_LABELS } from "@/domain/assessment";
+import { createAssessmentRevision } from "@/domain/assessment-editor";
 import { assessmentAdminRepository } from "@/services/assessment-admin-repository";
 import { assessmentSpreadsheet } from "@/services/assessment-spreadsheet";
 
@@ -22,7 +23,7 @@ function message(error) {
 
 function publicationMessage(error) {
   if (error?.code === "permission-denied") {
-    return "O Firestore recusou a publicação. Confira a permissão de professor e se as regras do banco estão atualizadas para o editor de avaliações.";
+    return "O Firestore recusou a alteração. Confira a permissão de professor e se as regras do banco estão atualizadas para o editor de avaliações.";
   }
   return message(error);
 }
@@ -32,6 +33,8 @@ export function TeacherDashboard() {
   const [sessions, setSessions] = useState([]);
   const [definitions, setDefinitions] = useState([]);
   const [selectedSession, setSelectedSession] = useState(null);
+  const [revision, setRevision] = useState(null);
+  const [loadingDefinitions, setLoadingDefinitions] = useState(true);
   const [classFilter, setClassFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
   const [search, setSearch] = useState("");
@@ -42,18 +45,27 @@ export function TeacherDashboard() {
   const editorRef = useRef(null);
 
   const load = useCallback(async () => {
-    try {
-      const [nextSessions, nextDefinitions] = await Promise.all([
-        assessmentAdminRepository.sessions(),
-        assessmentAdminRepository.definitions(),
-      ]);
-      setSessions(nextSessions);
-      setDefinitions(nextDefinitions);
-    } catch (error) {
-      toast.error(message(error));
-    }
+    setLoadingDefinitions(true);
+    await Promise.all([
+      assessmentAdminRepository
+        .sessions()
+        .then(setSessions)
+        .catch((error) => {
+          toast.error(`Não foi possível carregar as tentativas. ${message(error)}`);
+        }),
+      assessmentAdminRepository
+        .definitions()
+        .then(setDefinitions)
+        .catch((error) => {
+          toast.error(`Não foi possível carregar as avaliações. ${message(error)}`);
+        })
+        .finally(() => setLoadingDefinitions(false)),
+    ]);
   }, []);
   useEffect(() => void load(), [load]);
+
+  const currentDefinitions = definitions.filter((item) => !item.supersededBy);
+  const previousDefinitions = definitions.filter((item) => item.supersededBy);
 
   const filtered = useMemo(
     () =>
@@ -93,7 +105,11 @@ export function TeacherDashboard() {
     setBusy(true);
     try {
       await assessmentAdminRepository.publish(preview);
-      toast.success("Avaliação publicada integralmente. Nenhuma linha foi importada parcialmente.");
+      toast.success(
+        preview.assessment.isActive
+          ? "Avaliação publicada e ativa."
+          : "Avaliação cadastrada como inativa. Ative-a na Visão geral.",
+      );
       setPreview(null);
       await load();
     } catch (error) {
@@ -106,7 +122,11 @@ export function TeacherDashboard() {
     setBusy(true);
     try {
       await assessmentAdminRepository.publish(assessment);
-      toast.success("Avaliação cadastrada com sucesso.");
+      toast.success(
+        assessment.assessment.isActive
+          ? "Avaliação publicada e ativa."
+          : "Avaliação cadastrada como inativa. Ative-a na Visão geral.",
+      );
       await load();
       return true;
     } catch (error) {
@@ -116,6 +136,56 @@ export function TeacherDashboard() {
       setBusy(false);
     }
   };
+
+  async function editAssessment(id) {
+    setBusy(true);
+    try {
+      const result = await assessmentAdminRepository.loadForEdit(id);
+      setRevision({ id, draft: createAssessmentRevision(result) });
+    } catch (error) {
+      toast.error(message(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveRevision(result) {
+    setBusy(true);
+    try {
+      await assessmentAdminRepository.publish(result, revision.id);
+      setRevision(null);
+      toast.success(`Versão ${result.assessment.version} salva.`);
+      await load();
+      return true;
+    } catch (error) {
+      toast.error(publicationMessage(error));
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function toggleAssessment(item) {
+    const previous = currentDefinitions.find(
+      (candidate) => candidate.type === item.type && candidate.isActive && candidate.id !== item.id,
+    );
+    if (
+      !item.isActive &&
+      previous &&
+      !window.confirm(`Ativar “${item.title}” e desativar “${previous.title}”?`)
+    )
+      return;
+    setBusy(true);
+    try {
+      await assessmentAdminRepository.setActive(item.id, item.type, !item.isActive);
+      toast.success(item.isActive ? "Avaliação desativada." : "Avaliação ativada.");
+      await load();
+    } catch (error) {
+      toast.error(publicationMessage(error));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   return (
     <main className="mx-auto w-full min-w-0 max-w-7xl px-5 py-10">
@@ -137,40 +207,92 @@ export function TeacherDashboard() {
             Criar avaliação
           </TabsTrigger>
         </TabsList>
-        <TabsContent value="overview" className="mt-6 space-y-5">
+        <TabsContent
+          value="overview"
+          forceMount
+          className="mt-6 space-y-5 data-[state=inactive]:hidden"
+        >
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <Metric label="Alunos registrados" value={sessions.length} />
             <Metric label="Concluídos" value={completed.length} />
             <Metric label="Em andamento" value={sessions.length - completed.length} />
             <Metric label="Média geral" value={`${average}%`} />
           </div>
-          <Card className="bg-card/70">
-            <CardHeader>
-              <CardTitle>Avaliações cadastradas</CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-3">
-              {definitions.length ? (
-                definitions.map((item) => (
+          {revision ? (
+            <AssessmentEditor
+              key={revision.id}
+              userId={user.uid}
+              busy={busy}
+              revision={revision}
+              onPublish={saveRevision}
+              onCancel={() => setRevision(null)}
+            />
+          ) : (
+            <Card className="bg-card/70">
+              <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3">
+                <CardTitle>Avaliações cadastradas</CardTitle>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={busy || loadingDefinitions}
+                  onClick={() => void load()}
+                >
+                  <RefreshCw /> Atualizar
+                </Button>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                {loadingDefinitions && !currentDefinitions.length ? (
+                  <p role="status" className="text-sm text-muted-foreground">
+                    Carregando avaliações…
+                  </p>
+                ) : null}
+                {!loadingDefinitions && !currentDefinitions.length ? (
+                  <p className="text-sm text-muted-foreground">Nenhuma avaliação cadastrada.</p>
+                ) : null}
+                {currentDefinitions.map((item) => (
                   <div
                     key={item.id}
                     className="flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4"
                   >
-                    <div>
-                      <p className="font-medium">{item.title}</p>
-                      <p className="text-xs text-muted-foreground">
-                        Versão {item.version} · {item.questionCount} questões · código {item.id}
-                      </p>
+                    <AssessmentSummary item={item} />
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Badge variant={item.isActive ? "default" : "secondary"}>
+                        {item.isActive ? "Ativa" : "Inativa"}
+                      </Badge>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={busy}
+                        aria-label={`Editar ${item.title}`}
+                        onClick={() => void editAssessment(item.id)}
+                      >
+                        <Pencil /> Editar
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={busy}
+                        aria-label={`${item.isActive ? "Desativar" : "Ativar"} ${item.title}`}
+                        onClick={() => void toggleAssessment(item)}
+                      >
+                        {item.isActive ? "Desativar" : "Ativar"}
+                      </Button>
                     </div>
-                    <Badge variant={item.isActive ? "default" : "secondary"}>
-                      {item.isActive ? "Ativa" : "Inativa"}
-                    </Badge>
                   </div>
-                ))
-              ) : (
-                <p className="text-sm text-muted-foreground">Nenhuma avaliação importada.</p>
-              )}
-            </CardContent>
-          </Card>
+                ))}
+                {previousDefinitions.length ? (
+                  <details className="space-y-3 rounded-xl border p-4">
+                    <summary className="cursor-pointer text-sm font-medium">
+                      Versões anteriores ({previousDefinitions.length})
+                    </summary>
+                    {previousDefinitions.map((item) => (
+                      <AssessmentSummary key={item.id} item={item} />
+                    ))}
+                  </details>
+                ) : null}
+              </CardContent>
+            </Card>
+          )}
         </TabsContent>
         <TabsContent value="students" className="mt-6 space-y-5">
           <Card className="bg-card/70">
@@ -333,6 +455,11 @@ export function TeacherDashboard() {
                         <p className="font-medium">
                           {preview.assessment?.title || "Arquivo inválido"}
                         </p>
+                        {preview.assessment?.isActive != null ? (
+                          <Badge variant="secondary">
+                            Publicar como {preview.assessment.isActive ? "ativa" : "inativa"}
+                          </Badge>
+                        ) : null}
                         <p className="text-sm text-muted-foreground">
                           {preview.questions.length} questões identificadas ·{" "}
                           {preview.errors.length} erros · {preview.warnings.length} avisos
@@ -396,6 +523,18 @@ export function TeacherDashboard() {
         </TabsContent>
       </Tabs>
     </main>
+  );
+}
+
+function AssessmentSummary({ item }) {
+  return (
+    <div className="min-w-0">
+      <p className="break-words font-medium">{item.title}</p>
+      <p className="break-words text-xs text-muted-foreground">
+        {ASSESSMENT_TYPE_LABELS[item.type]} · Versão {item.version} · {item.questionCount} questões
+        · código {item.id}
+      </p>
+    </div>
   );
 }
 

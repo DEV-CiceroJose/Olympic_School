@@ -12,10 +12,10 @@ describe("fileService attachment limits", () => {
     ).rejects.toThrow("no máximo 5 anexos");
   });
 
-  it("rejects a combined payload larger than 20 MB before reading files", async () => {
-    const existing = [{ id: "large", size: 19 * 1024 * 1024 }];
+  it("rejects a combined payload larger than 14 MB before reading files", async () => {
+    const existing = [{ id: "large", size: 13 * 1024 * 1024 }];
     await expect(
       fileService.uploadMany([{ name: "extra.pdf", size: 2 * 1024 * 1024 }], existing),
-    ).rejects.toThrow("no máximo 20 MB");
+    ).rejects.toThrow("no máximo 14 MB");
   });
 });

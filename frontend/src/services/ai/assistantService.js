@@ -76,6 +76,7 @@ export const assistantService = {
         payload.attachments,
         options?.signal,
         focus,
+        payload.history,
       );
     } catch (error) {
       throw friendlyAiError(error);

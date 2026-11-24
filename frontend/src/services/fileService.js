@@ -1,6 +1,6 @@
 const MAX_FILE_SIZE = 10 * 1024 * 1024;
 export const MAX_ATTACHMENTS = 5;
-export const MAX_TOTAL_ATTACHMENT_SIZE = 20 * 1024 * 1024;
+export const MAX_TOTAL_ATTACHMENT_SIZE = 14 * 1024 * 1024;
 const ALLOWED_TYPES = new Set(["application/pdf", "text/plain", "text/markdown"]);
 function normalizedType(file) {
   const extension = file.name.toLowerCase().split(".").pop();
@@ -46,7 +46,7 @@ export const fileService = {
       0,
     );
     if (totalSize > MAX_TOTAL_ATTACHMENT_SIZE) {
-      throw new Error("O conjunto de anexos deve ter no máximo 20 MB.");
+      throw new Error("O conjunto de anexos deve ter no máximo 14 MB.");
     }
     return Promise.all(selectedFiles.map((file) => this.upload(file)));
   },

@@ -23,6 +23,9 @@ export const assessmentDraftSchema = z.object({
         area: z.string(),
         skillLabel: z.string(),
         difficulty: z.string(),
+        isActive: z.boolean().default(true),
+        skillId: z.string().optional(),
+        originalSkillLabel: z.string().optional(),
         prompt: z.string(),
         supportText: z.string(),
         imageUrl: z.string(),
@@ -59,6 +62,7 @@ export function createEditorQuestion() {
     area: "",
     skillLabel: "",
     difficulty: "2",
+    isActive: true,
     prompt: "",
     supportText: "",
     imageUrl: "",
@@ -122,6 +126,9 @@ export function assessmentImportToDraft(result) {
         area: row.area,
         skillLabel: row.habilidade,
         difficulty: row.dificuldade,
+        isActive: /^(SIM|TRUE|1)$/i.test(row.questao_ativa),
+        skillId: row.habilidade_id,
+        originalSkillLabel: row.habilidade,
         prompt: row.enunciado,
         supportText: row.texto_apoio,
         imageUrl: row.imagem_url,
@@ -143,8 +150,43 @@ export function assessmentImportToDraft(result) {
   };
 }
 
+export function createAssessmentRevision({ assessment, questions }) {
+  if (assessment.version >= 999)
+    throw new Error("O limite de versões desta avaliação foi atingido.");
+  const version = assessment.version + 1;
+  const code = `${editorCode(assessment.id) || "avaliacao"}-v${version}-${crypto.randomUUID().slice(0, 8)}`;
+  return {
+    code,
+    title: assessment.title,
+    type: assessment.type,
+    version: String(version),
+    maxMinutes: String(assessment.maxMinutes),
+    isActive: assessment.isActive,
+    notes: assessment.notes ?? "",
+    questions: questions.map((question) => ({
+      id: question.id,
+      examYear: String(question.examYear ?? ""),
+      originalNumber: String(question.originalNumber ?? ""),
+      area: question.area,
+      skillId: question.skillId,
+      skillLabel: question.skillLabel,
+      originalSkillLabel: question.skillLabel,
+      difficulty: String(question.difficulty),
+      prompt: question.prompt,
+      supportText: question.supportText ?? "",
+      imageUrl: question.imageUrl ?? "",
+      options: [...question.options],
+      correctOption: String(question.correctOption),
+      explanation: question.explanation,
+      sourceUrl: question.sourceUrl ?? "",
+      notes: question.notes ?? "",
+      isActive: question.isActive,
+    })),
+  };
+}
+
 // Use the same CSV parser as file imports, so both paths publish identical data.
-export function buildEditorAssessment(draft) {
+export function buildEditorAssessment(draft, originalQuestionCount) {
   const records = draft.questions.map((question, index) => ({
     codigo_avaliacao: draft.code,
     titulo: draft.title,
@@ -160,7 +202,10 @@ export function buildEditorAssessment(draft) {
     fase: "1",
     numero_original: question.originalNumber,
     area: question.area,
-    habilidade_id: editorCode(question.skillLabel),
+    habilidade_id:
+      question.skillId && question.skillLabel === question.originalSkillLabel
+        ? question.skillId
+        : editorCode(question.skillLabel),
     habilidade: question.skillLabel,
     dificuldade: question.difficulty,
     enunciado: question.prompt,
@@ -177,10 +222,10 @@ export function buildEditorAssessment(draft) {
     explicacao: question.explanation,
     fonte_url: question.sourceUrl,
     observacoes_questao: question.notes,
-    questao_ativa: "SIM",
+    questao_ativa: question.isActive === false ? "NAO" : "SIM",
   }));
   const csv = serializeCsv(ASSESSMENT_CSV_HEADERS, records);
-  const parsed = parseAssessmentCsvText(csv);
+  const parsed = parseAssessmentCsvText(csv, originalQuestionCount);
   if (new TextEncoder().encode(`\uFEFF${csv}`).length > 2 * 1024 * 1024) {
     parsed.errors.push({
       message:

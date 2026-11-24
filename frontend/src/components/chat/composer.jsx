@@ -55,7 +55,7 @@ export function Composer({ onSend, streaming, onStop, autoFocus = true }) {
   }, [value]);
   const submit = () => {
     const text = value.trim();
-    if (!text || streaming) return;
+    if (!text || streaming || uploading) return;
     onSend({ text, mode, attachments });
     setValue("");
     setAttachments([]);
@@ -181,7 +181,7 @@ export function Composer({ onSend, streaming, onStop, autoFocus = true }) {
           <button
             type="button"
             onClick={submit}
-            disabled={!value.trim()}
+            disabled={!value.trim() || uploading}
             aria-label="Enviar mensagem"
             className={cn(
               "grid size-10 shrink-0 place-items-center rounded-full bg-primary text-primary-foreground transition-all hover:brightness-110",

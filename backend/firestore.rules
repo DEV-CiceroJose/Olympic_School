@@ -201,13 +201,14 @@ service cloud.firestore {
       return hasOnly(data, [
           'id', 'title', 'type', 'version', 'questionCount', 'minMinutes',
           'maxMinutes', 'isActive', 'notes', 'questionIds', 'source',
-          'createdBy', 'createdAt', 'updatedAt'
+          'createdBy', 'createdAt', 'updatedAt', 'revisionOf'
         ])
         && validShortString(data.id, 128)
         && validShortString(data.title, 160)
         && data.type in ['diagnostico_inicial', 'diagnostico_final', 'simulado']
         && data.version is int && data.version >= 1 && data.version <= 999
-        && data.questionCount is int && data.questionCount >= 1 && data.questionCount <= 30
+        && data.questionCount is int && data.questionCount >= 1
+        && (data.questionCount <= 30 || ('revisionOf' in data && data.questionCount <= 100))
         && data.maxMinutes is int && data.maxMinutes >= 1 && data.maxMinutes <= 360
         && data.isActive is bool
         && validOptionalString(data, 'notes', 2000)
@@ -217,7 +218,11 @@ service cloud.firestore {
         && data.updatedAt == request.time;
     }
 
-    function validAssessmentQuestion() {
+    function isAssessmentRevision(assessmentId) {
+      return 'revisionOf' in getAfter(assessmentDefinitionPath(assessmentId)).data;
+    }
+
+    function validAssessmentQuestion(assessmentId) {
       let data = request.resource.data;
       return hasOnly(data, [
           'id', 'order', 'examYear', 'phase', 'originalNumber', 'area',
@@ -226,7 +231,8 @@ service cloud.firestore {
           'createdAt', 'updatedAt'
         ])
         && validShortString(data.id, 128)
-        && data.order is int && data.order >= 1 && data.order <= 30
+        && data.order is int && data.order >= 1 && data.order <= 100
+        && (data.order <= 30 || isAssessmentRevision(assessmentId))
         && (!('examYear' in data) || data.examYear == null
           || (data.examYear is int && data.examYear >= 2009 && data.examYear <= 2026))
         && data.phase == 1
@@ -242,17 +248,19 @@ service cloud.firestore {
         && (!('imageUrl' in data) || data.imageUrl == ''
           || (data.imageUrl.size() <= 2048 && data.imageUrl.matches('https://.*'))
           || data.imageUrl.matches('data:image/(png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}'))
-        && validQuestionOptions(data.options) && data.options.size() == 5
+        && validQuestionOptions(data.options)
+        && (data.options.size() == 5 || isAssessmentRevision(assessmentId))
         && validOptionalString(data, 'sourceUrl', 2048)
         && validOptionalString(data, 'notes', 2000)
         && data.isActive is bool
         && data.updatedAt == request.time;
     }
 
-    function validAnswerKey() {
+    function validAnswerKey(assessmentId) {
       let data = request.resource.data;
       return hasOnly(data, ['correctOption', 'explanation', 'createdAt', 'updatedAt'])
-        && data.correctOption is int && data.correctOption >= 0 && data.correctOption <= 4
+        && data.correctOption is int && data.correctOption >= 0
+        && (data.correctOption <= 4 || (data.correctOption == 5 && isAssessmentRevision(assessmentId)))
         && validShortString(data.explanation, 5000)
         && data.updatedAt == request.time;
     }
@@ -572,41 +580,64 @@ service cloud.firestore {
       return definition.isActive == true || hasOngoingAssessment(assessmentId, definition.type);
     }
 
+    function validRevision(assessmentId) {
+      let next = request.resource.data;
+      let previous = getAfter(assessmentDefinitionPath(next.revisionOf)).data;
+      return validShortString(next.revisionOf, 128)
+        && previous.supersededBy == assessmentId
+        && previous.isActive == false
+        && previous.type == next.type
+        && next.version == previous.version + 1;
+    }
+
+    function validReplacement(assessmentId, next) {
+      let replacement = getAfter(assessmentDefinitionPath(next.supersededBy)).data;
+      return validShortString(next.supersededBy, 128)
+        && next.isActive == false
+        && replacement.revisionOf == assessmentId;
+    }
+
+    function validAssessmentStatusUpdate(assessmentId) {
+      let next = request.resource.data;
+      return !('supersededBy' in resource.data)
+        && next.diff(resource.data).affectedKeys().hasOnly(['isActive', 'updatedAt', 'supersededBy'])
+        && next.updatedAt == request.time
+        && next.isActive is bool
+        && (!('supersededBy' in next) || validReplacement(assessmentId, next))
+        && selectedAssessment(assessmentId);
+    }
+
     match /activeAssessments/{type} {
       allow get: if isTeacher();
       allow create: if isTeacher() && validActiveAssessment(type);
       allow update: if isTeacher() && validActiveAssessment(type)
         && (resource.data.assessmentId == request.resource.data.assessmentId
           || getAfter(assessmentDefinitionPath(resource.data.assessmentId)).data.isActive == false);
-      allow delete: if false;
+      allow delete: if isTeacher()
+        && getAfter(assessmentDefinitionPath(resource.data.assessmentId)).data.isActive == false;
     }
 
     match /assessmentDefinitions/{assessmentId} {
       allow get, list: if isTeacher() || (isAuthenticated() && resource.data.isActive == true);
       allow create: if isTeacher() && validAssessmentDefinition()
         && !('minMinutes' in request.resource.data)
+        && (!('revisionOf' in request.resource.data) || validRevision(assessmentId))
         && validRecentCreate(request.resource.data) && selectedAssessment(assessmentId);
-      allow update: if isTeacher() && validAssessmentDefinition()
-        && (!('minMinutes' in request.resource.data)
-          || ('minMinutes' in resource.data && request.resource.data.minMinutes == resource.data.minMinutes))
-        && createdAtUnchanged() && request.resource.data.type == resource.data.type
-        && selectedAssessment(assessmentId);
+      allow update: if isTeacher() && validAssessmentStatusUpdate(assessmentId);
       allow delete: if false;
 
       match /questions/{questionId} {
         allow read: if isTeacher() || (isAuthenticated() && canReadAssessmentQuestions(assessmentId));
-        allow create: if isTeacher() && validAssessmentQuestion()
+        allow create: if isTeacher() && validAssessmentQuestion(assessmentId)
           && validRecentCreate(request.resource.data);
-        allow update: if isTeacher() && validAssessmentQuestion() && createdAtUnchanged();
-        allow delete: if false;
+        allow update, delete: if false;
       }
 
       match /answerKeys/{questionId} {
         allow read: if isTeacher();
-        allow create: if isTeacher() && validAnswerKey()
+        allow create: if isTeacher() && validAnswerKey(assessmentId)
           && validRecentCreate(request.resource.data);
-        allow update: if isTeacher() && validAnswerKey() && createdAtUnchanged();
-        allow delete: if false;
+        allow update, delete: if false;
       }
     }
 

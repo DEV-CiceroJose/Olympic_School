@@ -62,7 +62,7 @@ export function ChatProvider({ children }) {
     }
   }, []);
   const runAssistant = useCallback(
-    async (conversationId, message, mode, attachments) => {
+    async (conversationId, message, mode, attachments, history = []) => {
       const assistantId = uid("msg");
       const controller = new AbortController();
       abortRef.current = controller;
@@ -99,6 +99,7 @@ export function ChatProvider({ children }) {
             notebookId: notebookId ?? undefined,
             attachmentIds: attachments?.map(({ id }) => id),
             attachments,
+            history,
           },
           { signal: controller.signal },
         )) {
@@ -153,7 +154,7 @@ export function ChatProvider({ children }) {
         title: nextTitle,
         notebookId: notebookId ?? undefined,
       });
-      await runAssistant(conversationId, text, effectiveMode, attachments);
+      await runAssistant(conversationId, text, effectiveMode, attachments, current?.messages ?? []);
     },
     [conversations, notebookId, patchConversation, runAssistant],
   );
@@ -194,7 +195,13 @@ export function ChatProvider({ children }) {
           (message) => !(message.role === "assistant" && message.status === "error"),
         ),
       }));
-      await runAssistant(conversationId, lastUser.content, lastUser.mode, lastUser.attachments);
+      await runAssistant(
+        conversationId,
+        lastUser.content,
+        lastUser.mode,
+        lastUser.attachments,
+        conversation.messages.slice(0, conversation.messages.lastIndexOf(lastUser)),
+      );
     },
     [conversations, patchConversation, runAssistant],
   );

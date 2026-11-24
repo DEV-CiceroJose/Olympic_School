@@ -42,8 +42,20 @@ para outra área da aplicação.
   antigos com quatro alternativas ganham o campo E vazio ao serem recuperados.
 - A avaliação começa como inativa. Se o professor marcar a ativação, a publicação
   desativa a avaliação anteriormente ativa do mesmo tipo.
-- Avaliações já publicadas não são editadas por este editor. Para cadastrar uma
-  nova avaliação, use **Nova avaliação**, com um novo código.
+
+## Gerenciar avaliações cadastradas
+
+Acesse **Área do professor → Visão geral → Avaliações cadastradas**. Use
+**Ativar** ou **Desativar** para controlar a disponibilidade. Ao ativar uma
+avaliação, a anterior do mesmo tipo passa a ficar inativa.
+
+Use **Editar** para carregar os dados, as questões e o gabarito. Clique em
+**Revisar avaliação** e depois em **Salvar alterações**. O conteúdo revisado
+recebe um novo código e número de versão e herda a disponibilidade da versão
+anterior. As tentativas já iniciadas continuam com as questões e o gabarito
+originais. O histórico fica em **Versões anteriores**.
+
+O gerenciamento requer a versão atualizada das regras em `backend/firestore.rules`.
 
 ## Teste de entrega
 

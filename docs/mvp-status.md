@@ -24,7 +24,7 @@ Atualizado em: 2026-08-04
 
 ## Limitações conhecidas
 
-- Anexos não são armazenados após a sessão e estão limitados a cinco arquivos e 20 MB por mensagem.
+- Anexos não são armazenados após a sessão e estão limitados a cinco arquivos e 14 MB por mensagem.
 - Notebooks externos são um catálogo somente leitura.
 - Cotas gratuitas da IA são limitadas.
 - O enforcement do App Check deve ser ativado gradualmente no domínio publicado.

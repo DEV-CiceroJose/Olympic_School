@@ -15,9 +15,13 @@ export function AuthProvider({ children }) {
   const [isTeacher, setIsTeacher] = useState(false);
   const [loading, setLoading] = useState(true);
   useEffect(() => {
+    let generation = 0;
     const unsubscribe = onAuthStateChanged(auth, async (nextUser) => {
+      const currentGeneration = ++generation;
       setLoading(true);
       setUser(nextUser);
+      setProfile(null);
+      setIsTeacher(false);
       if (!nextUser) {
         setProfile(null);
         setIsTeacher(false);
@@ -29,13 +33,20 @@ export function AuthProvider({ children }) {
           getStudentProfile(nextUser.uid),
           nextUser.getIdTokenResult(),
         ]);
+        if (currentGeneration !== generation) return;
         setProfile(nextProfile);
         setIsTeacher(hasTeacherAccess(token.claims));
+      } catch (error) {
+        if (currentGeneration === generation)
+          console.error("Falha ao carregar perfil ou permissões.", error);
       } finally {
-        setLoading(false);
+        if (currentGeneration === generation) setLoading(false);
       }
     });
-    return unsubscribe;
+    return () => {
+      generation += 1;
+      unsubscribe();
+    };
   }, []);
   const value = useMemo(
     () => ({

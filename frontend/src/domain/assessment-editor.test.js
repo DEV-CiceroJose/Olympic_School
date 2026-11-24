@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildEditorAssessment,
   createAssessmentDraft,
+  createAssessmentRevision,
   createEditorQuestion,
   assessmentDraftSchema,
 } from "./assessment-editor";
@@ -132,5 +133,30 @@ describe("visual assessment editor CSV compatibility", () => {
       "",
     ]);
     expect(buildEditorAssessment(restored).errors.length).toBeGreaterThan(0);
+  });
+});
+
+describe("editing a published assessment", () => {
+  it("preserves the old question ID, skill ID and legacy answer F in the new version", () => {
+    const published = buildEditorAssessment(validDraft());
+    const original = published.questions[0];
+    original.options.push("Sexta alternativa");
+    original.correctOption = 5;
+    original.skillId = "citologia-generalizada";
+
+    const revision = createAssessmentRevision(published);
+    revision.title = "Simulado revisado";
+    const updated = buildEditorAssessment(revision, published.assessment.questionCount);
+
+    expect(updated.errors).toEqual([]);
+    expect(updated.assessment).toMatchObject({ title: revision.title, version: 2, isActive: true });
+    expect(updated.assessment.id).not.toBe(published.assessment.id);
+    expect(updated.questions[0]).toMatchObject({
+      id: original.id,
+      skillId: original.skillId,
+      options: original.options,
+      correctOption: 5,
+    });
+    expect(parseAssessmentCsvText(updated.csv).errors).not.toEqual([]);
   });
 });
